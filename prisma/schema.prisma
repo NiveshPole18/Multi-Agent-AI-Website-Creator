@@ -1,0 +1,675 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// AUTHENTICATION & USER MANAGEMENT
+// ============================================================================
+
+model User {
+  id                    String    @id @default(auto()) @map("_id") @db.ObjectId
+  email                 String    @unique
+  username              String    @unique
+  passwordHash          String
+  displayName           String?
+  avatarUrl             String?
+  bio                   String?
+  organization          String?
+  role                  UserRole  @default(USER)
+  status                UserStatus @default(ACTIVE)
+  emailVerified         Boolean   @default(false)
+  emailVerificationToken String?
+  passwordResetToken    String?
+  passwordResetExpiry   DateTime?
+  lastLogin             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  // Relations
+  sessions              Session[]
+  prompts               Prompt[]
+  promptVersions        PromptVersion[] @relation("CreatedVersions")
+  agents                Agent[]
+  agentConfigs          AgentConfig[]
+  testRuns              TestRun[]
+  executionLogs         ExecutionLog[]
+  apiKeys               ApiKey[]
+  auditLogs             AuditLog[]
+  workflows             Workflow[]
+  sandboxSessions       SandboxSession[]
+  deployments           Deployment[]
+  notifications         Notification[]
+  projects              Project[]
+}
+
+model Session {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId        String   @db.ObjectId
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token         String   @unique
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+  ipAddress     String?
+  userAgent     String?
+  isActive      Boolean  @default(true)
+
+  @@index([userId])
+}
+
+model ApiKey {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId      String   @db.ObjectId
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  key         String   @unique
+  keyHash     String
+  lastUsed    DateTime?
+  rateLimit   Int      @default(1000)
+  scopes      String[] @default([]) 
+  isActive    Boolean  @default(true)
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ============================================================================
+// PROMPT MANAGEMENT
+// ============================================================================
+
+model Prompt {
+  id              String     @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String     @db.ObjectId
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  category        String     @default("general")
+  visibility      Visibility @default(PRIVATE)
+  status          PromptStatus @default(ACTIVE)
+  tags            String[]   @default([])
+  
+  // Current version info
+  currentVersionId String?    @db.ObjectId
+  currentVersion   PromptVersion? @relation("CurrentVersion", fields: [currentVersionId], references: [id], onUpdate: NoAction, onDelete: NoAction)
+  
+  // Metadata
+  tokenCount      Int?
+  estimatedCost   Float?
+  isPublished     Boolean    @default(false)
+  publishedAt     DateTime?
+  
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  // Relations
+  versions        PromptVersion[] @relation("PromptVersions")
+  variables       PromptVariable[]
+  testRuns        TestRun[]
+  agents          Agent[]
+  workflowSteps   WorkflowStep[]
+
+  @@index([userId])
+}
+
+model PromptVersion {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  promptId        String   @db.ObjectId
+  prompt          Prompt   @relation("PromptVersions", fields: [promptId], references: [id], onDelete: Cascade)
+  version         Int
+  content         String   
+  systemPrompt    String?  
+  userPrompt      String   
+  
+  // Model configuration
+  model            String   @default("google/gemini-1.5-pro")
+  temperature      Float    @default(0.7)
+  maxTokens        Int      @default(2048)
+  topP             Float    @default(1.0)
+  topK             Int?
+  frequencyPenalty Float    @default(0.0)
+  presencePenalty  Float    @default(0.0)
+  
+  // Advanced settings
+  stopSequences    String[]
+  tools            String[] 
+  
+  createdBy        String   @db.ObjectId
+  createdByUser    User     @relation("CreatedVersions", fields: [createdBy], references: [id])
+  createdAt        DateTime @default(now())
+  
+  // Publishing
+  isPublished      Boolean  @default(false)
+  publishedAt      DateTime?
+  
+  // Metrics
+  executionCount   Int      @default(0)
+  averageLatency   Float?
+  successRate      Float?   @default(100.0)
+
+  // Relations
+  currentPrompts   Prompt[] @relation("CurrentVersion")
+  variables        PromptVariable[]
+  testRuns         TestRun[]
+
+  @@unique([promptId, version])
+  @@index([model])
+}
+
+model PromptVariable {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  promptId    String   @db.ObjectId
+  prompt      Prompt   @relation(fields: [promptId], references: [id], onDelete: Cascade)
+  versionId   String   @db.ObjectId
+  version     PromptVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  
+  name        String
+  type        String   @default("string") 
+  description String?
+  required    Boolean  @default(true)
+  defaultValue String?
+  
+  createdAt   DateTime @default(now())
+
+  @@unique([versionId, name])
+  @@index([promptId])
+}
+
+// ============================================================================
+// AI AGENTS & MULTI-AGENT ORCHESTRATION
+// ============================================================================
+
+model Agent {
+  id              String      @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String      @db.ObjectId
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?
+  promptId        String      @db.ObjectId
+  prompt          Prompt      @relation(fields: [promptId], references: [id], onDelete: Cascade)
+  
+  type            AgentType   @default(AUTONOMOUS)
+  status          AgentStatus @default(ACTIVE)
+  visibility      Visibility  @default(PRIVATE)
+  
+  // Agent capabilities
+  tools           String[]    @default([])
+  maxRetries      Int         @default(3)
+  timeout         Int         @default(30000) 
+  
+  // Model configuration
+  modelProvider   String      @default("google")
+  modelName       String      @default("google/gemini-1.5-pro")
+  customModelConfig Json?
+  
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  configs         AgentConfig[]
+  orchestrations  AgentOrchestration[] @relation("ParentAgent")
+  childOrchestrations AgentOrchestration[] @relation("ChildAgent")
+  executions      AgentExecution[]
+  workflowSteps   WorkflowStep[]
+
+  @@index([userId])
+}
+
+model AgentConfig {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agentId         String   @db.ObjectId
+  agent           Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  
+  configName      String
+  description     String?
+  
+  // Execution settings
+  retryPolicy     String   @default("exponential")
+  fallbackAgent   String?
+  enableLogging   Boolean  @default(true)
+  enableMetrics   Boolean  @default(true)
+  
+  // Performance tuning
+  concurrencyLimit Int    @default(5)
+  batchSize       Int     @default(1)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([agentId])
+}
+
+model AgentOrchestration {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  
+  agentId         String   @db.ObjectId
+  agent           Agent    @relation("ParentAgent", fields: [agentId], references: [id], onDelete: Cascade)
+  
+  childAgentId    String   @db.ObjectId
+  childAgent      Agent    @relation("ChildAgent", fields: [childAgentId], references: [id], onDelete: Cascade)
+  
+  chainOrder      Int
+  
+  // Routing logic
+  routingCondition String?  
+  passOutput      Boolean  @default(true)
+  transformInput  String?  
+  
+  createdAt       DateTime @default(now())
+
+  @@unique([agentId, childAgentId])
+}
+
+model AgentExecution {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  agentId         String   @db.ObjectId
+  agent           Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  
+  input           Json
+  output          Json?
+  status          ExecutionStatus @default(PENDING)
+  
+  startTime       DateTime @default(now())
+  endTime         DateTime?
+  duration        Int?     
+  
+  error           String?
+  retryCount      Int      @default(0)
+  
+  createdAt       DateTime @default(now())
+
+  @@index([agentId])
+}
+
+// ============================================================================
+// TESTING & VALIDATION
+// ============================================================================
+
+model TestRun {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  promptId        String   @db.ObjectId
+  prompt          Prompt   @relation(fields: [promptId], references: [id], onDelete: Cascade)
+  
+  versionId       String   @db.ObjectId
+  version         PromptVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  
+  testName        String
+  description     String?
+  
+  // Test configuration
+  testCases       Json     
+  inputs          Json     
+  outputs         Json?    
+  expectedOutputs Json?    
+  
+  // Results
+  status          TestStatus @default(PENDING)
+  passedTests     Int      @default(0)
+  totalTests      Int
+  metrics         Json?    
+  
+  startTime       DateTime @default(now())
+  endTime         DateTime?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([userId])
+  @@index([promptId])
+}
+
+// ============================================================================
+// SANDBOX EXECUTION
+// ============================================================================
+
+model SandboxSession {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  sessionId       String   @unique
+  language        String   @default("python")
+  runtime         String?
+  
+  code            String
+  environment     Json?    
+  
+  // Execution state
+  status          SandboxStatus @default(IDLE)
+  isRunning       Boolean  @default(false)
+  output          String?
+  errors          String?
+  
+  startTime       DateTime?
+  endTime         DateTime?
+  executionTime   Int?     
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ============================================================================
+// WORKFLOWS
+// ============================================================================
+
+model Workflow {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?
+  visibility      Visibility @default(PRIVATE)
+  status          WorkflowStatus @default(DRAFT)
+  
+  // Workflow configuration
+  steps           WorkflowStep[]
+  triggers        String[] @default([])
+  
+  // Metrics
+  executionCount  Int      @default(0)
+  successCount    Int      @default(0)
+  lastExecuted    DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  executions      WorkflowExecution[]
+
+  @@index([userId])
+}
+
+model WorkflowStep {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  workflowId      String   @db.ObjectId
+  workflow        Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  
+  stepNumber      Int
+  type            String   
+  
+  // Step configuration
+  promptId        String?  @db.ObjectId
+  prompt          Prompt?  @relation(fields: [promptId], references: [id])
+  agentId         String?  @db.ObjectId
+  agent           Agent?   @relation(fields: [agentId], references: [id])
+  
+  // Step data
+  stepData        Json     
+  nextSteps       String[] @default([]) 
+  
+  createdAt       DateTime @default(now())
+
+  @@index([workflowId])
+}
+
+model WorkflowExecution {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  workflowId      String   @db.ObjectId
+  workflow        Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  
+  executionId     String   @unique
+  status          ExecutionStatus @default(PENDING)
+  
+  // Execution tracking
+  stepExecutions  Json     
+  inputs          Json
+  outputs         Json?
+  
+  startTime       DateTime @default(now())
+  endTime         DateTime?
+  duration        Int?     
+  
+  error           String?
+  
+  @@index([workflowId])
+}
+
+// ============================================================================
+// DEPLOYMENT & VERSIONING
+// ============================================================================
+
+model Deployment {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?
+  
+  // Deployment target
+  environment     Environment @default(STAGING)
+  status          DeploymentStatus @default(PENDING)
+  
+  // Configuration
+  config          Json
+  secrets         Json?    
+  
+  // Deployment info
+  version         String
+  deployedAt      DateTime?
+  rollbackAt      DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ============================================================================
+// MONITORING & LOGGING
+// ============================================================================
+
+model ExecutionLog {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  executionId     String
+  executionType   String   
+  
+  // Log data
+  message         String
+  level           String   @default("INFO") 
+  metadata        Json?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([userId])
+  @@index([executionId])
+}
+
+model AuditLog {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  action          String
+  resource        String
+  resourceId      String
+  
+  changes         Json?    
+  ipAddress       String?
+  userAgent       String?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([userId])
+  @@index([resourceId])
+}
+
+model Notification {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String   @db.ObjectId
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type            String   
+  title           String
+  message         String
+  
+  data            Json?
+  isRead          Boolean  @default(false)
+  readAt          DateTime?
+  
+  createdAt       DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ============================================================================
+// PROJECTS & WEBSITE GENERATION
+// ============================================================================
+
+model Project {
+  id              String         @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String         @db.ObjectId
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?
+  prompt          String         
+  detailedPrompt  String?        
+  srsContent      String?        
+  
+  // Generation results
+  agentOutputs    AgentOutput[]
+  
+  // Metadata
+  status          ProjectStatus  @default(ACTIVE)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([userId])
+}
+
+model AgentOutput {
+  id              String         @id @default(auto()) @map("_id") @db.ObjectId
+  projectId       String         @db.ObjectId
+  project         Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  
+  agentType       WebsiteAgentType
+  architecture    Json           
+  fileTree        Json           
+  files           Json           
+  envTemplate     String?
+  dockerfile      String?
+  readme          String?
+  
+  // Verification/Testing
+  testReport      Json?          
+  
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([projectId, agentType])
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum WebsiteAgentType {
+  MONOLITHIC
+  MICROSERVICES
+  SERVERLESS
+}
+
+enum UserRole {
+  ADMIN
+  USER
+  VIEWER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum Visibility {
+  PRIVATE
+  TEAM
+  PUBLIC
+}
+
+enum PromptStatus {
+  ACTIVE
+  ARCHIVED
+  DELETED
+}
+
+enum AgentType {
+  AUTONOMOUS
+  INTERACTIVE
+  SUPERVISED
+}
+
+enum AgentStatus {
+  ACTIVE
+  INACTIVE
+  TESTING
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TestStatus {
+  PENDING
+  RUNNING
+  PASSED
+  FAILED
+  CANCELLED
+}
+
+enum SandboxStatus {
+  IDLE
+  INITIALIZING
+  RUNNING
+  COMPLETED
+  ERROR
+  TERMINATED
+}
+
+enum WorkflowStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum Environment {
+  DEVELOPMENT
+  STAGING
+  PRODUCTION
+}
+
+enum DeploymentStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  ROLLED_BACK
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ARCHIVED
+  DELETED
+}
